@@ -11,7 +11,6 @@ class ResSpatialAdapter(nn.Module):
         self.conv2 = nn.Conv2d(channels, channels, kernel_size=3, padding=1, bias=False)
         self.bn2 = nn.BatchNorm2d(channels)
         
-        # 初始化
         self._init_weights()
 
     def _init_weights(self):
@@ -34,7 +33,6 @@ class ResSpatialAdapter(nn.Module):
         out = self.conv2(out)
         out = self.bn2(out)
 
-        # 残差连接
         out += identity
         # out = self.relu(out)
         
