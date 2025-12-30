@@ -204,9 +204,10 @@ class KIDSingle(SingleStageDetector):
             
         # Calculate KD loss (GGAM)
         # GGAM loss typically requires teacher scores/predictions as guidance
-        result_list = self.get_scores(tea_x, batch_data_samples, rescale=True)
-        scores = [result.scores.sum() for result in result_list] # Assuming result is InstanceData with scores
+        # result_list = self.get_scores(tea_x, batch_data_samples, rescale=True)
+        # scores = [result.scores.sum() for result in result_list] # Assuming result is InstanceData with scores
 
+        scores = self.get_scores_ada(tea_x, alpha=1.0)
         losses_feat_kd = self.loss_feat_kd(stu_x, tea_x, scores, batch_inputs=batch_inputs, batch_data_samples=batch_data_samples)
         
         
@@ -267,3 +268,58 @@ class KIDSingle(SingleStageDetector):
                 with_nms=True)
             result_list.append(results)
         return result_list
+
+    def get_scores_ada(self, x, alpha=1.0):
+        """
+        Calculate Adaptive OoI scores based on statistical thresholding.
+        Returns a list of scalar tensors (one per image).
+        """
+        # 1. Get Teacher Predictions
+        outs = self.teacher.bbox_head(x)
+        # Handle different return formats of bbox_head
+        if len(outs) == 3:
+            cls_scores, _, score_factors = outs
+        else:
+            cls_scores, _ = outs
+            score_factors = [None] * len(cls_scores)
+
+        batch_size = cls_scores[0].shape[0]
+        ooi_scores = []
+
+        # 2. Process per image to be statistically correct per scene
+        for img_id in range(batch_size):
+            img_ooi_score = 0.0
+            
+            for lvl, (cls_score, score_factor) in enumerate(zip(cls_scores, score_factors)):
+                # cls_score: (N, C, H, W) -> Single Image: (C, H, W)
+                
+                # a. Construct Raw Confidence Map S^l
+                per_img_cls = cls_score[img_id].sigmoid() # (C, H, W)
+                per_img_s_l = per_img_cls.max(dim=0)[0]   # (H, W) - Max over classes
+                
+                if score_factor is not None:
+                    per_img_qual = score_factor[img_id].sigmoid() # (H, W) or (1, H, W)
+                    if per_img_qual.dim() > 2:
+                        per_img_qual = per_img_qual.squeeze(0)
+                    per_img_s_l = per_img_s_l * per_img_qual
+
+                # b. Calculate Statistics (mu, sigma)
+                # Detach for threshold calculation to treat selection as a hard gate
+                s_flat = per_img_s_l.detach().flatten()
+                mu = s_flat.mean()
+                sigma = s_flat.std()
+                
+                # c. Dynamic Threshold
+                theta = mu + alpha * sigma
+                
+                # d. Apply Threshold & Sum
+                # Indicator function I(S > theta)
+                mask = (per_img_s_l > theta).float() 
+                
+                # Accumulate weighted scores
+                # S^OoI += Sum( S * Mask )
+                img_ooi_score += (per_img_s_l * mask).sum()
+            
+            ooi_scores.append(img_ooi_score)
+            
+        return ooi_scores

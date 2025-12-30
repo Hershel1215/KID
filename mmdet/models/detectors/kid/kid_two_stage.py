@@ -171,18 +171,18 @@ class KIDTwoStage(TwoStageDetector):
             losses.update(roi_losses)
 
         # Teacher forward
-        with torch.no_grad():
-            tea_x = self.teacher.extract_feat(batch_inputs)
+        tea_x = self.teacher.extract_feat(batch_inputs)
+        scores = self.get_scores_ada(tea_x, alpha=1.0)
             
-            # Manual teacher inference to get scores for GGAM
-            if self.teacher.with_rpn:
-                 teacher_rpn_results_list = self.teacher.rpn_head.predict(tea_x, batch_data_samples, rescale=False)
-            else:
-                 teacher_rpn_results_list = [data_sample.proposals for data_sample in batch_data_samples]
-            
-            teacher_results = self.teacher.roi_head.predict(tea_x, teacher_rpn_results_list, batch_data_samples, rescale=True)
-            
-            scores = [result.scores.sum() for result in teacher_results]
+        # # Manual teacher inference to get scores for GGAM
+        # if self.teacher.with_rpn:
+        #      teacher_rpn_results_list = self.teacher.rpn_head.predict(tea_x, batch_data_samples, rescale=False)
+        # else:
+        #      teacher_rpn_results_list = [data_sample.proposals for data_sample in batch_data_samples]
+        
+        # teacher_results = self.teacher.roi_head.predict(tea_x, teacher_rpn_results_list, batch_data_samples, rescale=True)
+        
+        # scores = [result.scores.sum() for result in teacher_results]
 
         losses_feat_kd = self.loss_feat_kd(stu_x_adapted, tea_x, scores, batch_inputs=batch_inputs, batch_data_samples=batch_data_samples)
         
@@ -255,91 +255,45 @@ class KIDTwoStage(TwoStageDetector):
         results = self.roi_head.forward(x, rpn_results_list, batch_data_samples)
         return results
 
-    def align_adapter_stats(self, data_loader, max_batches=50):
+    def get_scores_ada(self, x, alpha=1.0):
         """
-        [Fixed for DDP] Align Adapter BN stats using global statistics across all ranks.
+        Calculate Adaptive OoI scores based on statistical thresholding using RPN dense scores.
         """
-        rank, world_size = get_dist_info()
-        if rank == 0:
-            print(f"\n[Alignment] Starting BN Moment Matching ({max_batches} batches) on {world_size} ranks...")
-        
-        device = next(self.parameters()).device
-        
-        tea_stats = {l: {'sum': 0, 'sq_sum': 0, 'count': 0} for l in range(5)}
-        stu_stats = {l: {'sum': 0, 'sq_sum': 0, 'count': 0} for l in range(5)}
-        
-        self.eval()
-        
-        with torch.no_grad():
-            for i, data in enumerate(data_loader):
-                if i >= max_batches: break
+        # 1. Get Teacher RPN Predictions
+        # rpn_head.forward returns (cls_scores, bbox_preds)
+        # cls_scores is list of (N, C, H, W)
+        if not self.teacher.with_rpn:
+             # Fallback or error? If no RPN, maybe it uses something else?
+             # Assuming standard TwoStage with RPN.
+             return [torch.tensor(1.0, device=x[0].device) for _ in range(x[0].shape[0])]
+
+        outs = self.teacher.rpn_head(x)
+        # RPN usually returns (cls_scores, bbox_preds)
+        cls_scores = outs[0]
+        # score_factors = [None] * len(cls_scores) # RPN usually doesn't have IoU/Centerness branch in standard Faster R-CNN
+
+        batch_size = cls_scores[0].shape[0]
+        ooi_scores = []
+
+        for img_id in range(batch_size):
+            img_ooi_score = 0.0
+            for lvl, cls_score in enumerate(cls_scores):
+                # cls_score: (N, C, H, W). For RPN, C is num_anchors (usually 3 or 1) * 1 (objectness)
+                # We want objectness map.
                 
-                data = self.data_preprocessor(data, training=True)
-                inputs = data['inputs']
+                per_img_cls = cls_score[img_id].sigmoid() # (C, H, W)
+                # Max over anchors? Or sum?
+                # The formula says max_c C^l_{:,:,c}. Here C is anchors.
+                # Taking max over anchors at each location seems appropriate for "objectness at this location".
+                per_img_s_l = per_img_cls.max(dim=0)[0] # (H, W)
 
-                tea_feats = self.teacher.extract_feat(inputs)
-                raw_stu_feats = self.extract_feat(inputs)
-                conv_stu_feats = [self.feat_adapter[l][0](f) for l, f in enumerate(raw_stu_feats)]
-
-                for lvl in range(5):
-                    t_f = tea_feats[lvl]
-                    s_f = conv_stu_feats[lvl]
-                    
-                    tea_stats[lvl]['sum'] += t_f.sum(dim=(0, 2, 3))
-                    tea_stats[lvl]['sq_sum'] += (t_f ** 2).sum(dim=(0, 2, 3))
-                    tea_stats[lvl]['count'] += (t_f.shape[0] * t_f.shape[2] * t_f.shape[3])
-                    
-                    stu_stats[lvl]['sum'] += s_f.sum(dim=(0, 2, 3))
-                    stu_stats[lvl]['sq_sum'] += (s_f ** 2).sum(dim=(0, 2, 3))
-                    stu_stats[lvl]['count'] += (s_f.shape[0] * s_f.shape[2] * s_f.shape[3])
-
-        if rank == 0:
-            print("[Alignment] Synchronizing stats across all ranks (AllReduce)...")
-
-        for lvl in range(5):
-            def to_tensor(val):
-                if isinstance(val, (int, float)):
-                    return torch.tensor([val], device=device, dtype=torch.float32)
-                return val.clone().detach()
-
-            t_count_t = to_tensor(tea_stats[lvl]['count'])
-            s_count_t = to_tensor(stu_stats[lvl]['count'])
+                # ... same statistics logic ...
+                s_flat = per_img_s_l.detach().flatten()
+                mu = s_flat.mean()
+                sigma = s_flat.std()
+                theta = mu + alpha * sigma
+                mask = (per_img_s_l > theta).float()
+                img_ooi_score += (per_img_s_l * mask).sum()
             
-            t_sum_t = tea_stats[lvl]['sum']
-            t_sq_sum_t = tea_stats[lvl]['sq_sum']
-            s_sum_t = stu_stats[lvl]['sum']
-            s_sq_sum_t = stu_stats[lvl]['sq_sum']
-
-            all_reduce(t_count_t, op='sum')
-            all_reduce(s_count_t, op='sum')
-            all_reduce(t_sum_t, op='sum')
-            all_reduce(t_sq_sum_t, op='sum')
-            all_reduce(s_sum_t, op='sum')
-            all_reduce(s_sq_sum_t, op='sum')
-
-            global_t_count = t_count_t.item() 
-            t_mean = t_sum_t / global_t_count
-            t_var = (t_sq_sum_t / global_t_count) - (t_mean ** 2)
-            t_std = torch.sqrt(torch.clamp(t_var, min=1e-6))
-
-            global_s_count = s_count_t.item()
-            s_mean = s_sum_t / global_s_count
-            s_var = (s_sq_sum_t / global_s_count) - (s_mean ** 2)
-            s_std = torch.sqrt(torch.clamp(s_var, min=1e-6))
-
-            bn_layer = self.feat_adapter[lvl][1]
-            if isinstance(bn_layer, (nn.BatchNorm2d, nn.SyncBatchNorm)):
-                bn_layer.weight.data.copy_(t_std)
-                bn_layer.bias.data.copy_(t_mean)
-                bn_layer.running_mean.data.copy_(s_mean)
-                bn_layer.running_var.data.copy_(s_var)
-                
-                if rank == 0:
-                    print(f"  Level P{lvl+3}: Aligned (Global). \n    gamma: {t_std.mean():.3f}, beta: {t_mean.mean():.3f}")
-
-        if dist.is_initialized():
-            dist.barrier()
-            
-        if rank == 0:
-            print("[Alignment] Calibration Completed. Student is ready.\n")
-        self.train()
+            ooi_scores.append(img_ooi_score)
+        return ooi_scores
