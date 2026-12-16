@@ -1,8 +1,28 @@
 cff-version: 1.2.0
 message: "If you use this software, please cite it as below."
+type: software
+title: "KID: Knowledge Inheritance Distillation for Object Detection"
 authors:
-  - name: "MMDetection Contributors"
-title: "OpenMMLab Detection Toolbox and Benchmark"
-date-released: 2018-08-22
-url: "https://github.com/open-mmlab/mmdetection"
-license: Apache-2.0
+  - family-names: He
+    given-names: Xuewan
+  - family-names: Xia
+    given-names: Qianxin
+  - family-names: Cheng
+    given-names: Zihan
+  - family-names: Zhou
+    given-names: Zheng
+  - family-names: Wang
+    given-names: Jielei
+  - family-names: Lu
+    given-names: Guoming
+url: "https://github.com/Hershel1215/KID"
+repository-code: "https://github.com/Hershel1215/KID"
+license: CC-BY-NC-4.0
+references:
+  - type: software
+    title: "OpenMMLab Detection Toolbox and Benchmark"
+    authors:
+      - name: "MMDetection Contributors"
+    date-released: 2018-08-22
+    url: "https://github.com/open-mmlab/mmdetection"
+    license: Apache-2.0

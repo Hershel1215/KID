@@ -120,7 +120,7 @@ This example shows the required fields and is not a tuned configuration from the
 
 ## License
 
-KID is released under the [Creative Commons Attribution-NonCommercial 4.0 International](LICENSE) license for non-commercial use only. Any commercial use requires formal permission. The bundled MMDetection code remains under its original [Apache 2.0 license](https://github.com/open-mmlab/mmdetection/blob/main/LICENSE).
+KID is released under the [Creative Commons Attribution-NonCommercial 4.0 International](LICENSE) license for non-commercial use only. Any commercial use requires formal permission. The bundled MMDetection code remains under its original [Apache 2.0 license](LICENSE-MMDetection).
 
 ## Acknowledgement
 
