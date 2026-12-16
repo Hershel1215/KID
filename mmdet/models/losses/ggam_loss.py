@@ -27,9 +27,15 @@ def norm(feat: torch.Tensor) -> torch.Tensor:
     return feat.reshape(C, N, H, W).permute(1, 0, 2, 3)
 
 
-def mse_loss(pred, target,denominator=None):
+def mse_loss(pred, target, mask=None, denominator=None):
     pred = norm(pred)
     target = norm(target)
+
+    # Mask after normalization: norm() is invariant to per-channel scaling, so
+    # masking first would cancel the channel weights.
+    if mask is not None:
+        pred = mask * pred
+        target = mask * target
     
     loss = F.mse_loss(pred, target.detach(), reduction='none') / 2
     
@@ -74,14 +80,12 @@ class GGAMLoss(nn.Module):
         
         mask = [ch * sp for ch, sp in zip(mask_ch, mask_sp)]
         
-        mask_stu = [mask * stu for mask, stu in zip(mask, stu_x)]
-        mask_tea = [mask * tea for mask, tea in zip(mask, tea_x)]
-        
-        denominator = mask.sum(dim=(0, 2, 3)) + 1e-6
-        denominator = torch.clamp(denominator, min=1.0)
+        # per-level, per-channel normalization factors
+        denominator = [m.sum(dim=(0, 2, 3)).clamp(min=1.0) for m in mask]
 
         loss = [
-            self.loss_weight * mse_loss(s, t,denominator) for s, t in zip(mask_stu, mask_tea)
+            self.loss_weight * mse_loss(s, t, m, d)
+            for s, t, m, d in zip(stu_x, tea_x, mask, denominator)
         ]
         # loss = self.loss_weight * sum(losses_per_scale)
         

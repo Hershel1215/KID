@@ -208,7 +208,7 @@ class KIDSingle(SingleStageDetector):
         # scores = [result.scores.sum() for result in result_list] # Assuming result is InstanceData with scores
 
         scores = self.get_scores_ada(tea_x, alpha=1.0)
-        losses_feat_kd = self.loss_feat_kd(stu_x, tea_x, scores, batch_inputs=batch_inputs, batch_data_samples=batch_data_samples)
+        losses_feat_kd = self.loss_feat_kd(stu_x, tea_x, scores)
         
         
         # clean the gradients of teacher model (param and feature)
@@ -216,9 +216,8 @@ class KIDSingle(SingleStageDetector):
         for f in tea_x:
             f.grad.zero_()
         
-        # losses.update(loss_feat_kd=losses_feat_kd)
-        losses.update(loss_l1=losses_feat_kd[0])
-        losses.update(loss_pearson=losses_feat_kd[1])
+        # one loss per FPN level, summed by ``parse_losses``
+        losses.update(loss_feat_kd=losses_feat_kd)
         
         return losses
     

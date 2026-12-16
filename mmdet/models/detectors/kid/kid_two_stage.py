@@ -49,10 +49,8 @@ class KIDTwoStage(TwoStageDetector):
         if kd_cfg is not None and 'loss_feat_kd' in kd_cfg:
              self.loss_feat_kd = MODELS.build(kd_cfg['loss_feat_kd'])
 
-        # Initialize Student Neck and Heads from Teacher
-        if self.with_neck:
-            self.neck.load_state_dict(self.teacher.neck.state_dict())
-        
+        # Initialize Student Heads from Teacher. The neck is handled in
+        # ``init_weights``, since its channels may differ from the teacher's.
         if self.with_rpn:
             self.rpn_head.load_state_dict(self.teacher.rpn_head.state_dict())
             for param in self.rpn_head.parameters():
@@ -171,7 +169,11 @@ class KIDTwoStage(TwoStageDetector):
             losses.update(roi_losses)
 
         # Teacher forward
-        tea_x = self.teacher.extract_feat(batch_inputs)
+        # The teacher is fully frozen, so make its features leaf tensors that
+        # require grad: GGAM needs d(scores)/d(tea_x).
+        with torch.no_grad():
+            tea_x = self.teacher.extract_feat(batch_inputs)
+        tea_x = [f.detach().requires_grad_() for f in tea_x]
         scores = self.get_scores_ada(tea_x, alpha=1.0)
             
         # # Manual teacher inference to get scores for GGAM
@@ -184,7 +186,7 @@ class KIDTwoStage(TwoStageDetector):
         
         # scores = [result.scores.sum() for result in teacher_results]
 
-        losses_feat_kd = self.loss_feat_kd(stu_x_adapted, tea_x, scores, batch_inputs=batch_inputs, batch_data_samples=batch_data_samples)
+        losses_feat_kd = self.loss_feat_kd(stu_x_adapted, tea_x, scores)
         
         # clean the gradients of teacher model
         self.teacher.zero_grad(set_to_none=True)
